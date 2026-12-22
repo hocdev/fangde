@@ -1,0 +1,667 @@
+name: Build Fangde Latest (tiger)
+
+on:
+  workflow_dispatch:
+    inputs:
+      distro:
+        description: "Phiên bản Fangde cần build (tiger là bản hiện hành mới nhất)"
+        type: choice
+        default: tiger
+        options:
+          - tiger
+          - panda
+          - v3.1
+      arches:
+        description: "Kiến trúc cần build"
+        type: choice
+        default: both
+        options:
+          - both
+          - amd64
+          - arm64
+      tiers:
+        description: "Gói ảnh (tier) cần build (latest trỏ tới tiger-devel)"
+        type: choice
+        default: all
+        options:
+          - all
+          - devel
+          - base
+          - micro
+      use_arm_runner:
+        description: "Dùng runner ARM64 native (ubuntu-22.04-arm); tắt để build arm64 qua QEMU trên x64"
+        type: boolean
+        default: true
+      run_tests:
+        description: "Chạy bộ kiểm thử đầy đủ (verify.sh + báo cáo) sau khi build"
+        type: boolean
+        default: true
+      publish:
+        description: "Đẩy ảnh và manifest list lên GHCR (ghcr.io/<owner>/<image_name>) khi build/test đạt"
+        type: boolean
+        default: false
+      image_name:
+        description: "Tên repository ảnh trên GHCR"
+        type: string
+        default: fangde
+      upstream_ref:
+        description: "Branch / tag / commit của distrotwin/fangde (mặc định main = mới nhất)"
+        type: string
+        default: main
+
+  # Bỏ comment khối dưới nếu muốn tự động build định kỳ hàng tuần:
+  # schedule:
+  #   - cron: "0 2 * * 1"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  prepare:
+    name: Prepare build matrix
+    runs-on: ubuntu-22.04
+    outputs:
+      distro: ${{ steps.plan.outputs.distro }}
+      arches_json: ${{ steps.plan.outputs.arches_json }}
+      tiers_json: ${{ steps.plan.outputs.tiers_json }}
+      publish_matrix_json: ${{ steps.plan.outputs.publish_matrix_json }}
+      expected_count: ${{ steps.plan.outputs.expected_count }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+      use_arm_runner: ${{ steps.plan.outputs.use_arm_runner }}
+      run_tests: ${{ steps.plan.outputs.run_tests }}
+      publish: ${{ steps.plan.outputs.publish }}
+      image_name: ${{ steps.plan.outputs.image_name }}
+      upstream_sha: ${{ steps.meta.outputs.upstream_sha }}
+      stamp: ${{ steps.meta.outputs.stamp }}
+    steps:
+      - name: Checkout upstream distrotwin/fangde (shallow)
+        uses: actions/checkout@v4
+        with:
+          repository: distrotwin/fangde
+          ref: ${{ inputs.upstream_ref || 'main' }}
+          fetch-depth: 1
+
+      - name: Pin upstream commit & date stamp
+        id: meta
+        run: |
+          set -eu
+          UPSTREAM_SHA=$(git rev-parse HEAD)
+          STAMP=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d "$UPSTREAM_SHA")
+          echo "upstream_sha=$UPSTREAM_SHA" >> "$GITHUB_OUTPUT"
+          echo "stamp=$STAMP" >> "$GITHUB_OUTPUT"
+          echo "Pinned distrotwin/fangde@${UPSTREAM_SHA} (date stamp: ${STAMP})"
+
+      - name: Compute matrix & parameters
+        id: plan
+        env:
+          IN_DISTRO: ${{ inputs.distro || 'tiger' }}
+          IN_ARCHES: ${{ inputs.arches || 'both' }}
+          IN_TIERS: ${{ inputs.tiers || 'all' }}
+          IN_USE_ARM: ${{ inputs.use_arm_runner != false && 'true' || 'false' }}
+          IN_RUN_TESTS: ${{ inputs.run_tests != false && 'true' || 'false' }}
+          IN_PUBLISH: ${{ inputs.publish == true && 'true' || 'false' }}
+          IN_IMAGE_NAME: ${{ inputs.image_name || 'fangde' }}
+        run: |
+          set -eu
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          distro = os.environ["IN_DISTRO"]
+          arches_in = os.environ["IN_ARCHES"]
+          tiers_in = os.environ["IN_TIERS"]
+
+          if distro == "v3.1":
+              # v3.1 chỉ hỗ trợ amd64 theo cấu hình upstream
+              arches = ["amd64"]
+          elif arches_in == "both":
+              arches = ["amd64", "arm64"]
+          else:
+              arches = [arches_in]
+
+          tiers = ["micro", "base", "devel"] if tiers_in == "all" else [tiers_in]
+
+          publish_matrix = [
+              {
+                  "tier": t,
+                  "arches": " ".join(arches),
+                  "latest": (distro == "tiger" and t == "devel"),
+              }
+              for t in tiers
+          ]
+
+          expected = len(arches) * len(tiers)
+          # Upstream tiger thực tế có 6 ảnh / 252 kiểm tra; dùng sàn an toàn 240 khi chạy đủ bộ tiger
+          baseline = 240 if (distro == "tiger" and expected == 6) else 0
+
+          print(f"distro={distro}")
+          print(f"arches_json={json.dumps(arches)}")
+          print(f"tiers_json={json.dumps(tiers)}")
+          print(f"publish_matrix_json={json.dumps(publish_matrix)}")
+          print(f"expected_count={expected}")
+          print(f"baseline={baseline}")
+          print(f"use_arm_runner={os.environ['IN_USE_ARM']}")
+          print(f"run_tests={os.environ['IN_RUN_TESTS']}")
+          print(f"publish={os.environ['IN_PUBLISH']}")
+          print(f"image_name={os.environ['IN_IMAGE_NAME'].lower()}")
+          PY
+
+  build:
+    name: Build ${{ needs.prepare.outputs.distro }}-${{ matrix.tier }} (${{ matrix.arch }})
+    needs: [prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.prepare.outputs.arches_json) }}
+        tier: ${{ fromJSON(needs.prepare.outputs.tiers_json) }}
+    runs-on: ${{ (matrix.arch == 'arm64' && needs.prepare.outputs.use_arm_runner == 'true') && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+    steps:
+      - name: Checkout distrotwin/fangde with buildkit submodule
+        uses: actions/checkout@v4
+        with:
+          repository: distrotwin/fangde
+          ref: ${{ needs.prepare.outputs.upstream_sha }}
+          submodules: recursive
+
+      - name: Prepare build environment & builder container
+        env:
+          ARCH: ${{ matrix.arch }}
+          ROOT: ${{ github.workspace }}
+          NEEDS_QEMU: ${{ matrix.arch == 'arm64' && needs.prepare.outputs.use_arm_runner != 'true' && 'true' || 'false' }}
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap debootstrap dpkg-dev gpgv xz-utils zstd file
+
+          if [ "$NEEDS_QEMU" = "true" ]; then
+            sudo apt-get install -y --no-install-recommends \
+              qemu-user-static binfmt-support binutils
+            echo "qemu-user-static: $(dpkg-query -W -f='${Version}' qemu-user-static)"
+            ls /proc/sys/fs/binfmt_misc/ | sed 's/^/  /'
+            if [ ! -e "/proc/sys/fs/binfmt_misc/qemu-aarch64" ]; then
+              echo "::error::binfmt thiếu qemu-aarch64 để giả lập arm64"
+              exit 1
+            fi
+            buildkit/tools/ensure-qemu.sh "$ARCH"
+          fi
+
+          docker build --progress=plain \
+            --build-arg http_proxy= --build-arg https_proxy= \
+            -f buildkit/Dockerfile.builder \
+            -t dosbuild-cache:latest buildkit/
+
+          QMOUNT=""
+          if [ -d /usr/local/lib/qemu-binfmt ]; then
+            QMOUNT="-v /usr/local/lib/qemu-binfmt:/usr/local/lib/qemu-binfmt:ro"
+          fi
+
+          docker run -d --name dosb --privileged --init \
+            -v "$ROOT:/w" $QMOUNT \
+            -e DEBIAN_FRONTEND=noninteractive \
+            -e http_proxy= -e https_proxy= \
+            dosbuild-cache:latest sleep infinity
+
+          docker exec dosb bash -c 'ls -d /w/distros /w/buildkit/lib'
+
+          if [ "$NEEDS_QEMU" = "true" ]; then
+            docker exec dosb bash -c "ROOT=/w BK=/w/buildkit /w/buildkit/tools/ensure-qemu.sh '$ARCH'"
+          fi
+
+      - name: Log resolved distro config & host environment
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          TIER: ${{ matrix.tier }}
+          ROOT: ${{ github.workspace }}
+        run: |
+          set -eu
+          echo "── Job inputs ──"
+          echo "  distro=$DID  arch=$ARCH  tier=$TIER"
+          echo "  upstream_sha=${{ needs.prepare.outputs.upstream_sha }}"
+          echo "  buildkit_sha=$(git -C buildkit rev-parse HEAD)"
+          echo "── Resolved distros/$DID.conf ──"
+          for k in METHOD MIRROR SUITE COMPONENTS IMAGE SRCDATA_IMAGE EXPECT_GLIBC EXPECT_LIBSTDCPP EXPECT_GLIBCXX; do
+            printf '  %-20s %s\n' "$k" "$(buildkit/tools/conf-get.sh "$DID" "$k")"
+          done
+          echo "── Host ──"
+          echo "  uname=$(uname -m)  kernel=$(uname -r)"
+          echo "  docker=$(docker --version)"
+          df -h / | tail -1 | sed 's/^/  disk /'
+
+      - name: Prepare local repo (if needed by conf)
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          ROOT: ${{ github.workspace }}
+        run: |
+          set -eu
+          RD=$(buildkit/tools/conf-get.sh "$DID" REPACK_DEBS)
+          SP=$(buildkit/tools/conf-get.sh "$DID" STUB_PROVIDES)
+          if [ -n "$RD" ] || [ -n "$SP" ]; then
+            sudo -E buildkit/tools/mk-localrepo.sh "$DID"
+          else
+            echo "$DID không cần REPACK_DEBS / STUB_PROVIDES, bỏ qua"
+          fi
+
+      - name: Fetch & verify srcdata image (pinned manifest SHA256)
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          ROOT: ${{ github.workspace }}
+        run: |
+          set -eu
+          IMG=$(buildkit/tools/conf-get.sh "$DID" SRCDATA_IMAGE)
+          if [ -n "$IMG" ]; then
+            echo "${{ github.token }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin >/dev/null
+            ROOT="$ROOT" buildkit/tools/srcdata-fetch.sh "$DID"
+          else
+            echo "$DID không dùng SRCDATA_IMAGE, bỏ qua"
+          fi
+
+      - name: Build ${{ matrix.tier }} image
+        uses: nick-fields/retry@v4.0.0
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          TIER: ${{ matrix.tier }}
+          ROOT: ${{ github.workspace }}
+        with:
+          timeout_minutes: 60
+          max_attempts: 3
+          retry_wait_seconds: 30
+          shell: bash
+          command: |
+            set -eu
+            M=$(buildkit/tools/conf-get.sh "$DID" METHOD)
+            echo "METHOD=$M  DID=$DID  ARCH=$ARCH  TIER=$TIER"
+            if [ "$M" = "selfhost" ]; then
+              sudo -E DID="$DID" buildkit/build/build-selfhost.sh "$TIER"
+            else
+              docker exec -e http_proxy= -e https_proxy= dosb bash -c \
+                "umask 022; ROOT=/w BK=/w/buildkit ARCH=$ARCH /w/buildkit/build/build.sh '$DID' '$TIER'"
+              sudo -E buildkit/build/import.sh "$DID" "$TIER"
+            fi
+
+      - name: Export image archive
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          TIER: ${{ matrix.tier }}
+          ROOT: ${{ github.workspace }}
+        run: |
+          set -eu
+          IMG="$(buildkit/tools/conf-get.sh "$DID" IMAGE):$TIER"
+          docker image inspect "$IMG" >/dev/null || { echo "::error::Không tìm thấy ảnh $IMG sau khi build"; exit 1; }
+          ARCHIMG="${IMG}-${ARCH}"
+          docker tag "$IMG" "$ARCHIMG"
+          mkdir -p ship
+          docker save "$ARCHIMG" | zstd -3 -T0 -o ship/image.tar.zst
+          echo "$ARCHIMG" > ship/image-ref.txt
+          ls -lh ship/
+
+      - name: Upload built image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: img-${{ needs.prepare.outputs.distro }}-${{ matrix.arch }}-${{ matrix.tier }}
+          path: ship/
+          retention-days: 7
+          compression-level: 0
+
+  test:
+    name: Test ${{ needs.prepare.outputs.distro }}-${{ matrix.tier }} (${{ matrix.arch }})
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.outputs.run_tests == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(needs.prepare.outputs.arches_json) }}
+        tier: ${{ fromJSON(needs.prepare.outputs.tiers_json) }}
+    runs-on: ${{ (matrix.arch == 'arm64' && needs.prepare.outputs.use_arm_runner == 'true') && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+    steps:
+      - name: Checkout distrotwin/fangde with buildkit submodule
+        uses: actions/checkout@v4
+        with:
+          repository: distrotwin/fangde
+          ref: ${{ needs.prepare.outputs.upstream_sha }}
+          submodules: recursive
+
+      - name: Download built image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: img-${{ needs.prepare.outputs.distro }}-${{ matrix.arch }}-${{ matrix.tier }}
+          path: ship
+
+      - name: Install QEMU (when testing arm64 on x64 runner)
+        if: ${{ matrix.arch == 'arm64' && needs.prepare.outputs.use_arm_runner != 'true' }}
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static binfmt-support xz-utils binutils file
+          if [ ! -e "/proc/sys/fs/binfmt_misc/qemu-aarch64" ]; then
+            echo "::error::binfmt thiếu qemu-aarch64"
+            exit 1
+          fi
+          buildkit/tools/ensure-qemu.sh "${{ matrix.arch }}"
+
+      - name: Load image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd
+          zstd -d -c ship/image.tar.zst | docker load
+          IMG=$(cat ship/image-ref.txt)
+          docker image inspect "$IMG" >/dev/null
+          echo "Loaded $IMG ($(docker images "$IMG" --format '{{.Size}}')) arch=$(docker image inspect "$IMG" --format '{{.Architecture}}')"
+          PLAIN="${IMG%-$ARCH}"
+          [ "$PLAIN" != "$IMG" ] || { echo "::error::Tag ảnh $IMG không có hậu tố -$ARCH"; exit 1; }
+          docker tag "$IMG" "$PLAIN"
+
+      - name: Smoke test container startup
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          TIER: ${{ matrix.tier }}
+        run: |
+          set -eu
+          IMG=$(cat ship/image-ref.txt)
+          out=$(docker run --rm "$IMG" /bin/bash -c 'echo SMOKE_OK; echo $MACHTYPE; grep PRETTY_NAME /etc/os-release || true' 2>&1) || {
+            echo "::error::Container không khởi chạy được: $out"
+            exit 1
+          }
+          printf '%s\n' "$out" | sed 's/^/  /'
+          mkdir -p logs
+          {
+            echo "=== Image $IMG ==="
+            docker image inspect "$IMG" --format 'Size={{.Size}} Arch={{.Architecture}} Created={{.Created}}' || true
+            echo "=== Smoke Output ==="
+            printf '%s\n' "$out"
+          } > "logs/${DID}-${ARCH}-${TIER}.smoke.log"
+          printf '%s' "$out" | grep -q SMOKE_OK
+
+      - name: Build ABI gate binaries
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: sudo -E ARCH="$ARCH" buildkit/gate/build-gates.sh
+
+      - name: Run full verification suite (verify.sh)
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          ARCH: ${{ matrix.arch }}
+          TIER: ${{ matrix.tier }}
+          ROOT: ${{ github.workspace }}
+        run: |
+          set -eu
+          ID="${DID}-${ARCH}-${TIER}"
+          mkdir -p "$ROOT/logs" "$ROOT/results"
+          set -o pipefail
+          sudo -E ARCH="$ARCH" \
+            DISTROS="$DID" TIERS="$TIER" \
+            RESULT_JSON="$ROOT/results/$ID.json" \
+            buildkit/test/verify.sh "$DID" 2>&1 | tee "$ROOT/logs/$ID.verify.log"
+
+      - name: Upload test results & logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ needs.prepare.outputs.distro }}-${{ matrix.arch }}-${{ matrix.tier }}
+          path: |
+            results/
+            logs/
+          retention-days: 7
+          if-no-files-found: warn
+
+  report:
+    name: Aggregate test report
+    needs: [prepare, test]
+    if: ${{ !cancelled() && needs.prepare.outputs.run_tests == 'true' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout distrotwin/fangde with buildkit submodule
+        uses: actions/checkout@v4
+        with:
+          repository: distrotwin/fangde
+          ref: ${{ needs.prepare.outputs.upstream_sha }}
+          submodules: recursive
+
+      - name: Download all test results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result-*
+          path: incoming
+          merge-multiple: true
+
+      - name: Render test report
+        id: render
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          EXPECTED: ${{ needs.prepare.outputs.expected_count }}
+          BASELINE: ${{ needs.prepare.outputs.baseline }}
+        run: |
+          set -eu
+          rc=0
+          python3 buildkit/tools/render-report.py incoming \
+            --out-dir reports \
+            --expected "$EXPECTED" \
+            --baseline "$BASELINE" || rc=$?
+          cat reports/summary.md >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          if [ -f "reports/report-$DID.md" ]; then
+            {
+              echo "<details><summary>$DID detailed report</summary>"
+              echo ""
+              cat "reports/report-$DID.md"
+              echo ""
+              echo "</details>"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Upload report artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report-${{ needs.prepare.outputs.distro }}
+          path: reports/
+          retention-days: 30
+
+      - name: Enforce report status
+        run: |
+          [ "${{ steps.render.outputs.rc }}" = "0" ] || {
+            echo "::error::Báo cáo kiểm thử có lỗi hoặc không đạt ngưỡng kiểm tra"
+            exit 1
+          }
+
+  publish:
+    name: Publish ${{ needs.prepare.outputs.distro }}-${{ matrix.tier }} to GHCR
+    needs: [prepare, build, test, report]
+    if: >-
+      ${{
+        !cancelled() &&
+        needs.prepare.outputs.publish == 'true' &&
+        needs.build.result == 'success' &&
+        (needs.prepare.outputs.run_tests != 'true' || (needs.test.result == 'success' && needs.report.result == 'success'))
+      }}
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.publish_matrix_json) }}
+    steps:
+      - name: Checkout distrotwin/fangde with buildkit submodule
+        uses: actions/checkout@v4
+        with:
+          repository: distrotwin/fangde
+          ref: ${{ needs.prepare.outputs.upstream_sha }}
+          submodules: recursive
+
+      - name: Download built images for tier ${{ matrix.tier }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: img-${{ needs.prepare.outputs.distro }}-*-${{ matrix.tier }}
+          path: imgs
+
+      - name: Download test results for ABI labels
+        if: ${{ needs.prepare.outputs.run_tests == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: result-${{ needs.prepare.outputs.distro }}-*-${{ matrix.tier }}
+          path: results
+          merge-multiple: true
+
+      - name: Load & verify distinct per-arch images
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          TIER: ${{ matrix.tier }}
+          ARCHES: ${{ matrix.arches }}
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends zstd jq
+
+          found=0
+          for d in imgs/*/; do
+            [ -f "$d/image.tar.zst" ] || continue
+            zstd -d -c "$d/image.tar.zst" | docker load
+            found=$((found + 1))
+          done
+          [ "$found" -gt 0 ] || { echo "::error::Không tải được ảnh nào"; exit 1; }
+
+          declare -A seen=()
+          for a in $ARCHES; do
+            REF=$(cat "imgs/img-${DID}-${a}-${TIER}/image-ref.txt")
+            docker image inspect "$REF" >/dev/null
+            P=$(docker image inspect "$REF" --format '{{.Os}}/{{.Architecture}}')
+            L=$(docker image inspect "$REF" --format '{{json .RootFS.Layers}}' | sha256sum | cut -c1-16)
+            echo "  $a  $REF  platform=$P  layer_fp=$L"
+            [ "$P" = "linux/$a" ] || { echo "::error::$REF có platform $P, mong đợi linux/$a"; exit 1; }
+            [ -z "${seen[$L]:-}" ] || { echo "::error::$REF trùng layer với ${seen[$L]}"; exit 1; }
+            seen[$L]=$REF
+          done
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Label & push per-arch images
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          TIER: ${{ matrix.tier }}
+          ARCHES: ${{ matrix.arches }}
+          STAMP: ${{ needs.prepare.outputs.stamp }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          IMAGE_NAME: ${{ needs.prepare.outputs.image_name }}
+          OWNER_RAW: ${{ github.repository_owner }}
+          RUNURL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          OWNER=$(printf '%s' "$OWNER_RAW" | tr '[:upper:]' '[:lower:]')
+          REG="ghcr.io/${OWNER}/${IMAGE_NAME}"
+          BSHA=$(git -C buildkit rev-parse HEAD)
+          pushed=""
+
+          for a in $ARCHES; do
+            SRC=$(cat "imgs/img-${DID}-${a}-${TIER}/image-ref.txt")
+            PROV=()
+            SUITE=$(ARCH="$a" buildkit/tools/conf-get.sh "$DID" SUITE)
+            [ -n "$SUITE" ] && PROV+=(-c "LABEL cn.internal.suite=\"$SUITE\"")
+            SDI=$(ARCH="$a" buildkit/tools/conf-get.sh "$DID" SRCDATA_IMAGE)
+            [ -n "$SDI" ] && PROV+=(-c "LABEL cn.internal.srcdata-image=\"$SDI\"")
+            SDM=$(ARCH="$a" buildkit/tools/conf-get.sh "$DID" SRCDATA_MANIFEST_SHA256)
+            [ -n "$SDM" ] && PROV+=(-c "LABEL cn.internal.srcdata-manifest-sha256=\"$SDM\"")
+
+            ABI_LABELS=()
+            if [ -d results ]; then
+              RJ=$(find results -type f -name "${DID}-${a}-${TIER}.json" 2>/dev/null | head -1 || true)
+              if [ -n "$RJ" ]; then
+                MG=$(jq -r '.measured.glibc // ""' "$RJ")
+                ML=$(jq -r '.measured.libstdcpp // ""' "$RJ")
+                MX=$(jq -r '.measured.glibcxx // ""' "$RJ")
+                [ -n "$MG" ] && ABI_LABELS+=(-c "LABEL cn.internal.glibc=$MG")
+                [ -n "$ML" ] && ABI_LABELS+=(-c "LABEL cn.internal.libstdcpp=$ML")
+                [ -n "$MX" ] && ABI_LABELS+=(-c "LABEL cn.internal.glibcxx=$MX")
+              fi
+            fi
+
+            CID=$(docker create "$SRC")
+            docker commit \
+              -c "LABEL org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+              -c "LABEL org.opencontainers.image.revision=$UPSTREAM_SHA" \
+              -c "LABEL org.opencontainers.image.version=${DID}-${TIER}-${STAMP}" \
+              -c "LABEL cn.internal.upstream-commit=$UPSTREAM_SHA" \
+              -c "LABEL cn.internal.buildkit-commit=$BSHA" \
+              "${PROV[@]}" \
+              -c "LABEL cn.internal.arch=$a" \
+              "${ABI_LABELS[@]}" \
+              -c "LABEL cn.internal.build-run=$RUNURL" \
+              "$CID" "${SRC}-labeled" >/dev/null
+            docker rm -f "$CID" >/dev/null
+
+            cfg() {
+              docker image inspect "$1" --format '{{json .}}' | jq -S '{
+                env: ((.Config.Env // []) | sort),
+                cmd: .Config.Cmd,
+                entrypoint: .Config.Entrypoint,
+                user: .Config.User,
+                workdir: .Config.WorkingDir,
+                stopsignal: .Config.StopSignal,
+                layers: .RootFS.Layers,
+                os: .Os,
+                arch: .Architecture
+              }'
+            }
+            if ! diff <(cfg "$SRC") <(cfg "${SRC}-labeled"); then
+              echo "::error::Gắn label đã làm thay đổi cấu hình ảnh ngoài Labels"
+              exit 1
+            fi
+
+            for T in "${DID}-${TIER}-${a}" "${DID}-${TIER}-${a}-${STAMP}"; do
+              docker tag "${SRC}-labeled" "${REG}:${T}"
+              docker push "${REG}:${T}"
+            done
+            pushed="${pushed} ${REG}:${DID}-${TIER}-${a}"
+          done
+
+          printf '%s' "$REG" > /tmp/reg.txt
+          printf '%s' "$pushed" > /tmp/pushed.txt
+
+      - name: Create & push multi-arch manifest lists
+        env:
+          DID: ${{ needs.prepare.outputs.distro }}
+          TIER: ${{ matrix.tier }}
+          STAMP: ${{ needs.prepare.outputs.stamp }}
+          IS_LATEST: ${{ matrix.latest }}
+        run: |
+          set -eu
+          REG=$(cat /tmp/reg.txt)
+          SRCS=$(cat /tmp/pushed.txt)
+
+          mk() {
+            docker manifest create "$1" $SRCS
+            docker manifest push --purge "$1"
+            echo "  ✔ $1"
+          }
+
+          mk "${REG}:${DID}-${TIER}"
+          mk "${REG}:${DID}-${TIER}-${STAMP}"
+          [ "$TIER" = "devel" ] && mk "${REG}:${DID}"
+          [ "$IS_LATEST" = "true" ] && mk "${REG}:latest"
+
+          RAW=$(docker buildx imagetools inspect "${REG}:${DID}-${TIER}" --raw)
+          nm=$(printf '%s' "$RAW" | jq -r '.manifests | length')
+          nd=$(printf '%s' "$RAW" | jq -r '.manifests[].digest' | sort -u | wc -l)
+          [ "$nm" = "$nd" ] || { echo "::error::Manifest list có $nm mục nhưng chỉ có $nd digest khác nhau"; exit 1; }
+
+          {
+            echo "### Published \`${DID}-${TIER}\`"
+            for T in "${DID}-${TIER}" "${DID}-${TIER}-${STAMP}"; do
+              D=$(docker buildx imagetools inspect "${REG}:${T}" --format '{{.Manifest.Digest}}' 2>/dev/null || echo "N/A")
+              echo "- \`${REG}:${T}\` → \`${REG}@${D}\`"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
