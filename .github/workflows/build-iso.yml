@@ -15,7 +15,7 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
 
-      - name: 2. Tải mã nguồn và 117 gói .deb từ Repository
+      - name: 2. Tải mã nguồn và 174 gói .deb từ Repository
         uses: actions/checkout@v4
 
       - name: 3. Cài đặt công cụ đóng gói ISO và tạo Local APT Repo
@@ -106,9 +106,9 @@ jobs:
               mutter \
               nemo \
               cdos-themes \
-              cdos-icon-theme \
-              cdos-wallpapers \
-              plymouth-theme-nfs \
+              found-icon-theme \
+              cdos-backgrounds \
+              cdos-plymouth-theme-nfslogo5 \
               nfs-security \
               nfs-appstore
 
