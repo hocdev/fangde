@@ -104,13 +104,15 @@ jobs:
             update-locale LANG=en_US.UTF-8
 
             # 3. Cài đúng bộ lõi giao diện Fangde V5.0 (Found 4.0) và tính năng đặc thù
-            # Loại trừ gói khuyến nghị cinnamon-l10n của Debian vì nemo bản Fangde đã tích hợp sẵn file ngôn ngữ nemo.mo
+            # Loại trừ các gói khuyến nghị trùng file với bản Fangde (cinnamon-l10n trùng nemo, gnome-control-center* trùng found-control-center*)
             DEBIAN_FRONTEND=noninteractive apt-get install -y \
               found-desktop-environment \
               cdos-plymouth-theme-nfslogo5 \
               nfs-security \
               nfs-appstore \
-              cinnamon-l10n-
+              cinnamon-l10n- \
+              gnome-control-center- \
+              gnome-control-center-data-
 
             # 4. Bổ sung định danh hệ điều hành Fangde vào /etc/os-release
             sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME=\"Fangde Desktop V5.0 (International)\"/' /etc/os-release
