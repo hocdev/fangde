@@ -1,4 +1,4 @@
-name: Build Fangde V5 International ISO (Clean Base)
+name: Build Fangde V5 International ISO
 
 on:
   workflow_dispatch:
