@@ -94,6 +94,7 @@ jobs:
               lightdm \
               locales \
               sudo \
+              dpkg-dev \
               calamares \
               calamares-settings-debian
 
