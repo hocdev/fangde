@@ -1,0 +1,138 @@
+name: Build Fangde V5 International ISO
+
+on:
+  workflow_dispatch: # Cho phép bấm nút "Run workflow" thủ công trên web GitHub
+
+permissions:
+  contents: write    # Cấp quyền để workflow tự đăng file ISO lên mục Releases
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Giải phóng dung lượng ổ cứng Runner (~25GB trống)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: 2. Tải mã nguồn và 117 gói .deb từ Repository
+        uses: actions/checkout@v4
+
+      - name: 3. Cài đặt công cụ đóng gói ISO và tạo Local APT Repo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            debootstrap \
+            squashfs-tools \
+            xorriso \
+            grub-pc-bin \
+            grub-efi-amd64-bin \
+            mtools \
+            dpkg-dev
+
+          cd custom-debs
+          dpkg-scanpackages . /dev/null | gzip -9c > Packages.gz
+
+      - name: 4. Dựng hệ thống nền Debian 11 (Bullseye)
+        run: |
+          mkdir -p work/chroot
+          sudo debootstrap --arch=amd64 bullseye work/chroot http://debian.org
+
+      - name: 5. Chroot và cài đặt trọn bộ Fangde Desktop V5.0 + Quốc tế
+        run: |
+          sudo mount --bind /dev work/chroot/dev
+          sudo mount --bind /run work/chroot/run
+          sudo mount -t proc none work/chroot/proc
+          sudo mount -t sysfs none work/chroot/sys
+          
+          sudo mkdir -p work/chroot/tmp/local-repo
+          sudo cp -r custom-debs/* work/chroot/tmp/local-repo/
+
+          sudo chroot work/chroot /bin/bash -c "
+            cat << 'EOF' > /etc/apt/preferences.d/fangde-priority
+            Package: *
+            Pin: origin \"\"
+            Pin-Priority: 1001
+            EOF
+
+            echo 'deb [trusted=yes] file:///tmp/local-repo ./' > /etc/apt/sources.list.d/fangde-ui.list
+            echo 'deb http://debian.org bullseye main contrib non-free' > /etc/apt/sources.list
+            echo 'deb http://debian.org bullseye-updates main contrib non-free' >> /etc/apt/sources.list
+            echo 'deb http://debian.org bullseye-security main contrib non-free' >> /etc/apt/sources.list
+            
+            apt-get update
+
+            # Cài Kernel, Live Boot, Mạng, Màn hình đăng nhập & Bộ cài Calamares
+            DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              linux-image-amd64 \
+              live-boot \
+              live-config \
+              live-config-systemd \
+              network-manager \
+              lightdm \
+              locales \
+              sudo \
+              calamares \
+              calamares-settings-debian
+
+            # Cấu hình ngôn ngữ Quốc tế (Tiếng Anh & Tiếng Việt)
+            sed -i 's/^# *\(en_US.UTF-8\)/\1/' /etc/locale.gen
+            sed -i 's/^# *\(vi_VN.UTF-8\)/\1/' /etc/locale.gen
+            locale-gen
+            update-locale LANG=en_US.UTF-8
+
+            # Cài giao diện Fangde V5.0 + Mutter + Nemo + NFS Security & AppStore
+            DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              cdos-desktop \
+              mutter \
+              nemo \
+              cdos-themes \
+              cdos-icon-theme \
+              cdos-wallpapers \
+              plymouth-theme-nfs \
+              nfs-security \
+              nfs-appstore
+
+            # Bổ sung định danh Fangde vào /etc/os-release để nfs-appstore & control-center nhận diện
+            sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME=\"Fangde Desktop V5.0 (International)\"/' /etc/os-release
+            echo 'NFS_VERSION=\"5.0\"' >> /etc/os-release
+
+            # Cài ứng dụng cơ bản (Trình duyệt, Font chữ, Bộ gõ)
+            DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              firefox-esr \
+              fonts-noto \
+              fonts-dejavu \
+              fcitx5 \
+              fcitx5-unikey \
+              file-roller
+
+            apt-get clean
+            rm -rf /tmp/local-repo /var/lib/apt/lists/*
+          "
+
+          sudo umount -lf work/chroot/dev work/chroot/run work/chroot/proc work/chroot/sys
+
+      - name: 6. Nén SquashFS và đóng gói tệp ISO
+        run: |
+          mkdir -p work/iso/{live,boot/grub}
+          sudo mksquashfs work/chroot work/iso/live/filesystem.squashfs -comp zstd -Xcompression-level 15 -noappend
+          sudo cp work/chroot/boot/vmlinuz-*-amd64 work/iso/live/vmlinuz
+          sudo cp work/chroot/boot/initrd.img-*-amd64 work/iso/live/initrd.img
+
+          cat << 'EOF' > work/iso/boot/grub/grub.cfg
+          set default="0"
+          set timeout=5
+          menuentry "Try or Install Fangde Desktop V5.0 (International)" {
+              linux /live/vmlinuz boot=live components locales=en_US.UTF-8 quiet splash ---
+              initrd /live/initrd.img
+          }
+          EOF
+
+          grub-mkrescue -o Fangde-V5.0-International-amd64.iso work/iso
+
+      - name: 7. Xuất bản tệp ISO lên GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v5.0-intl-${{ github.run_number }}
+          name: "Fangde V5.0 International Build #${{ github.run_number }}"
+          files: Fangde-V5.0-International-amd64.iso
