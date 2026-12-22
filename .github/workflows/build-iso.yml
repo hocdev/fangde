@@ -37,7 +37,7 @@ jobs:
       - name: 4. Dựng hệ thống nền Debian 11 (Bullseye) chuẩn gốc
         run: |
           mkdir -p work/chroot
-          sudo debootstrap --arch=amd64 bullseye work/chroot http://debian.org
+          sudo debootstrap --arch=amd64 bullseye work/chroot http://deb.debian.org/debian
 
       - name: 5. Chroot và cài đặt trọn bộ lõi Fangde Desktop V5.0
         run: |
@@ -50,16 +50,12 @@ jobs:
           sudo cp -r custom-debs/* work/chroot/tmp/local-repo/
 
           sudo chroot work/chroot /bin/bash -c "
-            cat << 'EOF' > /etc/apt/preferences.d/fangde-priority
-            Package: *
-            Pin: origin \"\"
-            Pin-Priority: 1001
-            EOF
+            printf 'Package: *\nPin: origin \"\"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/fangde-priority
 
             echo 'deb [trusted=yes] file:///tmp/local-repo ./' > /etc/apt/sources.list.d/fangde-ui.list
-            echo 'deb http://debian.org bullseye main contrib non-free' > /etc/apt/sources.list
-            echo 'deb http://debian.org bullseye-updates main contrib non-free' >> /etc/apt/sources.list
-            echo 'deb http://debian.org bullseye-security main contrib non-free' >> /etc/apt/sources.list
+            echo 'deb http://deb.debian.org/debian bullseye main contrib non-free' > /etc/apt/sources.list
+            echo 'deb http://deb.debian.org/debian bullseye-updates main contrib non-free' >> /etc/apt/sources.list
+            echo 'deb http://deb.debian.org/debian-security bullseye-security main contrib non-free' >> /etc/apt/sources.list
             
             apt-get update
 
