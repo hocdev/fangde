@@ -1,10 +1,10 @@
-name: Build Fangde V5 International ISO
+name: Build Fangde V5 International ISO (Clean Base)
 
 on:
-  workflow_dispatch: # Cho phép bấm nút "Run workflow" thủ công trên web GitHub
+  workflow_dispatch:
 
 permissions:
-  contents: write    # Cấp quyền để workflow tự đăng file ISO lên mục Releases
+  contents: write
 
 jobs:
   build-iso:
@@ -33,12 +33,12 @@ jobs:
           cd custom-debs
           dpkg-scanpackages . /dev/null | gzip -9c > Packages.gz
 
-      - name: 4. Dựng hệ thống nền Debian 11 (Bullseye)
+      - name: 4. Dựng hệ thống nền Debian 11 (Bullseye) chuẩn gốc
         run: |
           mkdir -p work/chroot
           sudo debootstrap --arch=amd64 bullseye work/chroot http://debian.org
 
-      - name: 5. Chroot và cài đặt trọn bộ Fangde Desktop V5.0 + Quốc tế
+      - name: 5. Chroot và cài đặt trọn bộ lõi Fangde Desktop V5.0
         run: |
           sudo mount --bind /dev work/chroot/dev
           sudo mount --bind /run work/chroot/run
@@ -62,12 +62,14 @@ jobs:
             
             apt-get update
 
-            # Cài Kernel, Live Boot, Mạng, Màn hình đăng nhập & Bộ cài Calamares
+            # 1. Cài Kernel, Live Boot, Xorg, Mạng, Màn hình đăng nhập & Bộ cài Calamares
             DEBIAN_FRONTEND=noninteractive apt-get install -y \
               linux-image-amd64 \
               live-boot \
               live-config \
               live-config-systemd \
+              xorg \
+              dbus-x11 \
               network-manager \
               lightdm \
               locales \
@@ -75,13 +77,13 @@ jobs:
               calamares \
               calamares-settings-debian
 
-            # Cấu hình ngôn ngữ Quốc tế (Tiếng Anh & Tiếng Việt)
+            # 2. Cấu hình ngôn ngữ Quốc tế (Tiếng Anh & Tiếng Việt)
             sed -i 's/^# *\(en_US.UTF-8\)/\1/' /etc/locale.gen
             sed -i 's/^# *\(vi_VN.UTF-8\)/\1/' /etc/locale.gen
             locale-gen
             update-locale LANG=en_US.UTF-8
 
-            # Cài giao diện Fangde V5.0 + Mutter + Nemo + NFS Security & AppStore
+            # 3. Cài đúng bộ lõi giao diện và tính năng đặc thù Fangde V5.0
             DEBIAN_FRONTEND=noninteractive apt-get install -y \
               cdos-desktop \
               mutter \
@@ -93,19 +95,11 @@ jobs:
               nfs-security \
               nfs-appstore
 
-            # Bổ sung định danh Fangde vào /etc/os-release để nfs-appstore & control-center nhận diện
+            # 4. Bổ sung định danh hệ điều hành Fangde vào /etc/os-release
             sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME=\"Fangde Desktop V5.0 (International)\"/' /etc/os-release
             echo 'NFS_VERSION=\"5.0\"' >> /etc/os-release
 
-            # Cài ứng dụng cơ bản (Trình duyệt, Font chữ, Bộ gõ)
-            DEBIAN_FRONTEND=noninteractive apt-get install -y \
-              firefox-esr \
-              fonts-noto \
-              fonts-dejavu \
-              fcitx5 \
-              fcitx5-unikey \
-              file-roller
-
+            # Dọn dẹp sạch sẽ bộ nhớ đệm trước khi đóng gói ISO
             apt-get clean
             rm -rf /tmp/local-repo /var/lib/apt/lists/*
           "
