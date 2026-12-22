@@ -93,6 +93,7 @@ jobs:
               network-manager \
               lightdm \
               locales \
+              fonts-wqy-microhei \
               sudo \
               dpkg-dev
 
