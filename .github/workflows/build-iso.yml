@@ -127,12 +127,12 @@ jobs:
 
       - name: 6. Nén SquashFS và đóng gói tệp ISO
         run: |
-          mkdir -p work/iso/{live,boot/grub}
+          sudo mkdir -p work/iso/{live,boot/grub}
           sudo mksquashfs work/chroot work/iso/live/filesystem.squashfs -comp zstd -Xcompression-level 15 -noappend
           sudo cp work/chroot/boot/vmlinuz-*-amd64 work/iso/live/vmlinuz
           sudo cp work/chroot/boot/initrd.img-*-amd64 work/iso/live/initrd.img
 
-          cat << 'EOF' > work/iso/boot/grub/grub.cfg
+          sudo tee work/iso/boot/grub/grub.cfg > /dev/null << 'EOF'
           set default="0"
           set timeout=5
           menuentry "Try or Install Fangde Desktop V5.0 (International)" {
@@ -141,7 +141,8 @@ jobs:
           }
           EOF
 
-          grub-mkrescue -o Fangde-V5.0-International-amd64.iso work/iso
+          sudo grub-mkrescue -o Fangde-V5.0-International-amd64.iso work/iso
+          sudo chown "$(id -u):$(id -g)" Fangde-V5.0-International-amd64.iso
 
       - name: 7. Xuất bản tệp ISO lên GitHub Releases
         uses: softprops/action-gh-release@v2
