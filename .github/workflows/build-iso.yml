@@ -103,15 +103,10 @@ jobs:
             locale-gen
             update-locale LANG=en_US.UTF-8
 
-            # 3. Cài đúng bộ lõi giao diện và tính năng đặc thù Fangde V5.0
+            # 3. Cài đúng bộ lõi giao diện Fangde V5.0 (Found 4.0) và tính năng đặc thù
             # Loại trừ gói khuyến nghị cinnamon-l10n của Debian vì nemo bản Fangde đã tích hợp sẵn file ngôn ngữ nemo.mo
             DEBIAN_FRONTEND=noninteractive apt-get install -y \
-              cdos-desktop \
-              mutter \
-              nemo \
-              cdos-themes \
-              found-icon-theme \
-              cdos-backgrounds \
+              found-desktop-environment \
               cdos-plymouth-theme-nfslogo5 \
               nfs-security \
               nfs-appstore \
