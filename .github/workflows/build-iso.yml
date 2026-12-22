@@ -37,7 +37,9 @@ jobs:
 
       - name: 4. Dựng hệ thống nền Debian 11 (Bullseye) chuẩn gốc
         run: |
-          mkdir -p work/chroot
+          sudo mkdir -p work/chroot
+          sudo chown root:root work/chroot
+          sudo chmod 755 work/chroot
           sudo debootstrap --arch=amd64 --variant=minbase bullseye work/chroot http://archive.debian.org/debian || {
             cat work/chroot/debootstrap/debootstrap.log
             exit 1
@@ -57,9 +59,10 @@ jobs:
 
           sudo mount --bind /dev work/chroot/dev
           sudo mount --bind /dev/pts work/chroot/dev/pts
-          sudo mount --bind /run work/chroot/run
+          sudo mount -t tmpfs tmpfs work/chroot/run
           sudo mount -t proc none work/chroot/proc
           sudo mount -t sysfs none work/chroot/sys
+          sudo cp -L /etc/resolv.conf work/chroot/etc/resolv.conf
           
           sudo mkdir -p work/chroot/tmp/local-repo
           sudo cp -r custom-debs/* work/chroot/tmp/local-repo/
