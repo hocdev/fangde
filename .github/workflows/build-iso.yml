@@ -37,11 +37,15 @@ jobs:
       - name: 4. Dựng hệ thống nền Debian 11 (Bullseye) chuẩn gốc
         run: |
           mkdir -p work/chroot
-          sudo debootstrap --arch=amd64 bullseye work/chroot http://deb.debian.org/debian
+          sudo debootstrap --arch=amd64 --variant=minbase bullseye work/chroot http://deb.debian.org/debian || {
+            cat work/chroot/debootstrap/debootstrap.log
+            exit 1
+          }
 
       - name: 5. Chroot và cài đặt trọn bộ lõi Fangde Desktop V5.0
         run: |
           sudo mount --bind /dev work/chroot/dev
+          sudo mount --bind /dev/pts work/chroot/dev/pts
           sudo mount --bind /run work/chroot/run
           sudo mount -t proc none work/chroot/proc
           sudo mount -t sysfs none work/chroot/sys
@@ -61,6 +65,7 @@ jobs:
 
             # 1. Cài Kernel, Live Boot, Xorg, Mạng, Màn hình đăng nhập & Bộ cài Calamares
             DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              systemd-sysv \
               linux-image-amd64 \
               live-boot \
               live-config \
@@ -101,7 +106,7 @@ jobs:
             rm -rf /tmp/local-repo /var/lib/apt/lists/*
           "
 
-          sudo umount -lf work/chroot/dev work/chroot/run work/chroot/proc work/chroot/sys
+          sudo umount -lf work/chroot/dev/pts work/chroot/dev work/chroot/run work/chroot/proc work/chroot/sys
 
       - name: 6. Nén SquashFS và đóng gói tệp ISO
         run: |
