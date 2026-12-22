@@ -15,8 +15,8 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
 
-      - name: 2. Tải mã nguồn và 174 gói .deb từ Repository
-        uses: actions/checkout@v4
+      - name: 2. Tải mã nguồn và 183 gói .deb từ Repository
+        uses: actions/checkout@v6
 
       - name: 3. Cài đặt công cụ đóng gói ISO và tạo Local APT Repo
         run: |
@@ -145,7 +145,7 @@ jobs:
           sudo chown "$(id -u):$(id -g)" Fangde-V5.0-International-amd64.iso
 
       - name: 7. Xuất bản tệp ISO lên GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v5.0-intl-${{ github.run_number }}
           name: "Fangde V5.0 International Build #${{ github.run_number }}"
