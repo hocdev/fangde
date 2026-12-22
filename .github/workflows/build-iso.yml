@@ -117,10 +117,6 @@ jobs:
               gnome-control-center- \
               gnome-control-center-data-
 
-            # 4. Bổ sung định danh hệ điều hành Fangde vào /etc/os-release
-            sed -i 's/^PRETTY_NAME=.*/PRETTY_NAME=\"Fangde Desktop V5.0 (International)\"/' /etc/os-release
-            echo 'NFS_VERSION=\"5.0\"' >> /etc/os-release
-
             # Dọn dẹp cấu hình tạm và bộ nhớ đệm trước khi đóng gói ISO
             apt-get clean
             rm -f /usr/sbin/policy-rc.d /etc/apt/sources.list.d/fangde-ui.list /etc/apt/preferences.d/fangde-priority
